@@ -231,7 +231,7 @@ async function cargarTodo(){
 async function traerPedidos(){
   const all=[]; let page=1; const per=100;
   while(true){
-    const u=`${CREDS.url}/wp-json/wc/v3/orders?per_page=${per}&page=${page}&status=any&orderby=date&order=asc&consumer_key=${encodeURIComponent(CREDS.key)}&consumer_secret=${encodeURIComponent(CREDS.secret)}`;
+    const u=`${CREDS.url}/wp-json/wc/v3/orders?per_page=${per}&page=${page}&status=processing,on-hold,completed&orderby=date&order=asc&consumer_key=${encodeURIComponent(CREDS.key)}&consumer_secret=${encodeURIComponent(CREDS.secret)}`;
     const r=await fetch(u);
     if(!r.ok){ const t=await r.text(); throw new Error(`WooCommerce respondió ${r.status}. ${t.slice(0,120)}`); }
     const data=await r.json();
