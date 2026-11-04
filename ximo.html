@@ -87,7 +87,7 @@ body{font-family:'DM Sans',sans-serif;background:#f0f2f5;color:#111827;min-heigh
 </div>
 <script>
 var FB='https://aguallena-rutas-default-rtdb.europe-west1.firebasedatabase.app';
-var stops=[],delivered=[],pagos=[],horas=[],noResp=[],pendingIdx=-1,fechaRuta=null;
+var stops=[],delivered=[],pagos=[],horas=[],noResp=[],pendingIdx=-1,fechaRuta=null,rutaMeta={};
 function fmt(n){return(n||0).toFixed(2).replace('.',',')+'€';}
 function fmtH(iso){if(!iso)return'';return new Date(iso).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'});}
 function g(id){return document.getElementById(id);}
@@ -196,16 +196,73 @@ function fbSave(){
   var pd=stops.map(function(s,i){var c=JSON.parse(JSON.stringify(s));c.productos=s.productos||s.notes||'';c.entregado=delivered[i]||false;c.noEntregado=noResp[i]===99;c.fallo=noResp[i]===1;c.pago=pagos[i]||null;c.hora=horas[i]||null;c.obs=s.obs||'';c.zona=s.zona||'';return c;});
   var done=delivered.filter(Boolean).length,noEnt=noResp.filter(function(n){return n===99;}).length,tEf=0,tTar=0,tPag=0,tCob=0;
   stops.forEach(function(s,i){if(delivered[i]){tCob+=s.cobrar;if(pagos[i]==='efectivo')tEf+=s.cobrar;else if(pagos[i]==='tarjeta')tTar+=s.cobrar;else tPag+=s.cobrar;}});
-  var data={paradaActual:done,total:stops.length,fechaRuta:fechaRuta,entregadas:done,noEntregadas:noEnt,fecha:new Date().toLocaleDateString('es-ES',{day:'2-digit',month:'2-digit',year:'numeric'}),fechaISO:new Date().toISOString().slice(0,10),activa:true,ultimaActualizacion:new Date().toISOString(),totalCobrado:tCob,totEfectivo:tEf,totTarjeta:tTar,totPagado:tPag,paradas:pd};
+  var data={paradaActual:done,total:stops.length,fechaRuta:fechaRuta,inicio:rutaMeta.inicio,paradaMin:rutaMeta.paradaMin,depot:rutaMeta.depot,entregadas:done,noEntregadas:noEnt,fecha:new Date().toLocaleDateString('es-ES',{day:'2-digit',month:'2-digit',year:'numeric'}),fechaISO:new Date().toISOString().slice(0,10),activa:true,ultimaActualizacion:new Date().toISOString(),totalCobrado:tCob,totEfectivo:tEf,totTarjeta:tTar,totPagado:tPag,paradas:pd};
   fetch(FB+'/ruta.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).catch(function(){});
   fetch(FB+'/historial/'+(fechaRuta||new Date().toISOString().slice(0,10))+'.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).catch(function(){});
+  publicarSeguimiento();
+}
+
+// ═══ SEGUIMIENTO DEL CLIENTE ══════════════════════════════════════════════
+// Posición de Ximo (mientras la app está abierta) y horas estimadas de cada cliente.
+var miPos=null,ultPosEnvio=0,ultSegEnvio=0;
+function distKm(a,b){var R=6371,dLat=(b.lat-a.lat)*Math.PI/180,dLng=(b.lng-a.lng)*Math.PI/180;var x=Math.sin(dLat/2)*Math.sin(dLat/2)+Math.cos(a.lat*Math.PI/180)*Math.cos(b.lat*Math.PI/180)*Math.sin(dLng/2)*Math.sin(dLng/2);return 2*R*Math.asin(Math.sqrt(x));}
+// Minutos de conducción estimados entre dos puntos (si no tenemos el dato de Google)
+function minEstim(a,b){if(!a||!b||!a.lat||!b.lat)return 15;var km=distKm(a,b)*1.35;return km/(km>15?75:35)*60;}
+function hm(d){return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');}
+function r5(d){var x=new Date(d.getTime());x.setMinutes(Math.round(x.getMinutes()/5)*5,0,0);return x;}
+function calcularHoras(){
+  var ahora=new Date(),t=ahora;
+  if(rutaMeta.inicio){var p=rutaMeta.inicio.split(':'),ini=new Date();ini.setHours(+p[0],+p[1],0,0);if(ini>t)t=ini;}
+  var pmin=rutaMeta.paradaMin!=null?rutaMeta.paradaMin:30;
+  // punto de partida: GPS reciente > última parada hecha > almacén
+  var desde=null,desdeId=null;
+  if(miPos&&(Date.now()-miPos.ts)<5*60000)desde=miPos;
+  else{for(var i=stops.length-1;i>=0;i--){if(delivered[i]||noResp[i]===99){desde=stops[i];desdeId=stops[i].orderId;break;}}
+       if(!desde){desde=rutaMeta.depot;desdeId='depot';}}
+  var res={},n=0,prevId=desdeId,prev=desde;
+  stops.forEach(function(s,i){
+    if(delivered[i]||noResp[i]===99)return;
+    var mins=(prevId&&s.prevId===prevId&&s.legSeg)?s.legSeg/60:minEstim(prev,s);
+    t=new Date(t.getTime()+mins*60000);
+    res[i]={eta:new Date(t.getTime()),antes:n};
+    t=new Date(t.getTime()+pmin*60000);
+    n++;prev=s;prevId=s.orderId;
+  });
+  return res;
+}
+function publicarSeguimiento(){
+  if(!stops.some(function(s){return s.tk;}))return;
+  var horasCalc=calcularHoras(),upd={},now=new Date().toISOString();
+  stops.forEach(function(s,i){
+    if(!s.tk)return;
+    var nodo={n:(s.name||'').split(' ')[0],prod:s.productos||s.notes||'',lat:s.lat||null,lng:s.lng||null,fecha:fechaRuta,upd:now};
+    if(delivered[i]){nodo.estado='entregado';nodo.horaEntrega=horas[i]?hm(new Date(horas[i])):null;}
+    else if(noResp[i]===99){nodo.estado='noentregado';}
+    else{var h=horasCalc[i];nodo.antes=h.antes;nodo.estado=h.antes===0?'siguiente':'encamino';
+      var a=h.antes===0?5:10,b=h.antes===0?10:20;
+      nodo.etaMin=hm(r5(new Date(h.eta.getTime()-a*60000)));nodo.etaMax=hm(r5(new Date(h.eta.getTime()+b*60000)));}
+    upd[s.tk+'/'+(s.orderId||('p'+i))]=nodo;
+  });
+  ultSegEnvio=Date.now();
+  fetch(FB+'/seguimiento.json',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(upd)}).catch(function(){});
+}
+function iniciarGPS(){
+  if(!navigator.geolocation)return;
+  navigator.geolocation.watchPosition(function(p){
+    miPos={lat:p.coords.latitude,lng:p.coords.longitude,ts:Date.now()};
+    if(Date.now()-ultPosEnvio>20000){
+      ultPosEnvio=Date.now();
+      fetch(FB+'/posicion.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({lat:miPos.lat,lng:miPos.lng,ts:new Date().toISOString(),fecha:fechaRuta})}).catch(function(){});
+    }
+    if(Date.now()-ultSegEnvio>60000)publicarSeguimiento();
+  },function(){},{enableHighAccuracy:true,maximumAge:15000,timeout:30000});
 }
 function load(){
   fetch(FB+'/ruta.json?t='+Date.now()).then(function(r){return r.json();}).then(function(d){
     if(!d||d.activa===false||!d.paradas||!d.paradas.length){g('xlista').innerHTML='<div class="loading">No hay ruta activa.<br>Cuando Iván genere la ruta aparecerá aquí.</div>';return;}
-    stops=d.paradas;delivered=stops.map(function(s){return s.entregado||false;});pagos=stops.map(function(s){return s.pago||null;});horas=stops.map(function(s){return s.hora||null;});noResp=stops.map(function(s){return s.noEntregado?99:(s.fallo?1:0);});fechaRuta=d.fechaRuta||d.fechaISO||null;
+    stops=d.paradas;delivered=stops.map(function(s){return s.entregado||false;});pagos=stops.map(function(s){return s.pago||null;});horas=stops.map(function(s){return s.hora||null;});noResp=stops.map(function(s){return s.noEntregado?99:(s.fallo?1:0);});fechaRuta=d.fechaRuta||d.fechaISO||null;rutaMeta={inicio:d.inicio||null,paradaMin:(d.paradaMin!=null?d.paradaMin:30),depot:d.depot||null};
     g('xfecha').textContent=new Date().toLocaleDateString('es-ES',{day:'2-digit',month:'short',year:'numeric'}).toUpperCase();
-    render();calcStats();
+    render();calcStats();iniciarGPS();publicarSeguimiento();
   }).catch(function(){g('xlista').innerHTML='<div class="loading" style="color:#dc2626">Error de conexión.</div>';});
 }
 load();
