@@ -87,12 +87,21 @@ body{font-family:'DM Sans',sans-serif;background:#f0f2f5;color:#111827;min-heigh
 </div>
 <script>
 var FB='https://aguallena-rutas-default-rtdb.europe-west1.firebasedatabase.app';
-var stops=[],delivered=[],pagos=[],horas=[],noResp=[],pendingIdx=-1;
+var stops=[],delivered=[],pagos=[],horas=[],noResp=[],pendingIdx=-1,fechaRuta=null;
 function fmt(n){return(n||0).toFixed(2).replace('.',',')+'€';}
 function fmtH(iso){if(!iso)return'';return new Date(iso).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'});}
 function g(id){return document.getElementById(id);}
 function mk(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e;}
-function getMun(a){a=(a||'').toLowerCase();if(/alzira|guadassuar/.test(a))return'r';if(/alfafar/.test(a))return'a';if(/sedav/.test(a))return'se';if(/catarroja/.test(a))return'c';if(/albal/.test(a))return'al';if(/paiporta/.test(a))return'p';if(/bétera|betera/.test(a))return'b';if(/llíria|liria/.test(a))return'l';return'v';}
+function normTxt(t){return (t||'').toString().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim();}
+// Zona de una parada: municipio que manda el gestor; si es una ruta antigua, el último trozo de la dirección
+function getZona(s){if(s&&s.municipio)return normTxt(s.municipio);var p=((s&&s.addr)||'').split(',');return normTxt(p[p.length-1]);}
+// URL de navegación: coordenadas exactas si la dirección se encontró con precisión; si no, la dirección completa con CP
+function navUrl(s){
+  var base='https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=';
+  if(s.lat&&s.lng&&s.precisa)return base+s.lat+','+s.lng;
+  return base+encodeURIComponent(s.addrNav||s.addr||'');
+}
+function telLimpio(t){return (t||'').toString().replace(/[^0-9+]/g,'');}
 function calcStats(){
   var done=delivered.filter(Boolean).length,noEnt=noResp.filter(function(n){return n===99;}).length,total=stops.length;
   var cob=stops.reduce(function(s,p,i){return delivered[i]?s+p.cobrar:s;},0);
@@ -115,15 +124,15 @@ function render(){
     if(s.obs)card.appendChild(mk('div','obs','⚠️ '+s.obs));
     if(isDel){var bg=mk('div','badge bdel');var pt=pagos[idx]==='efectivo'?'💵 Efectivo':pagos[idx]==='tarjeta'?'💳 Tarjeta':'✅ Ya pagado';bg.textContent='✅ '+pt+' · '+fmtH(horas[idx]);var ud=mk('span','undo','Deshacer');ud.dataset.undo=idx;bg.appendChild(ud);card.appendChild(bg);}
     else if(isDef)card.appendChild(mk('div','badge bnr','❌ No entregado'));
-    else if(isNR)card.appendChild(mk('div','badge bsi','⚠️ 2º intento'));
+    else if(isNR)card.appendChild(mk('div','badge bsi','⚠️ Fallo de entrega · 2º intento al final de la zona'));
     if(!isDel&&!isDef){
       var acts=mk('div','acts');
-      var mapsUrl='https://maps.google.com/?q='+encodeURIComponent(stops[idx].addr);
+      var mapsUrl=navUrl(stops[idx]);
       var aMap=mk('button','abtn amaps');
       aMap.dataset.idx=idx; aMap.dataset.act='maps'; aMap.dataset.maps=mapsUrl;
       aMap.appendChild(mk('span','ai','\uD83D\uDDFA\uFE0F')); aMap.appendChild(mk('span','','Navegar'));
       acts.appendChild(aMap);
-      [{c:'abtn acall',i:'\uD83D\uDCDE',t:'Llamar',a:'call'},{c:'abtn aconf',i:'\u2B55',t:'Confirmar',a:'conf'},{c:'abtn anrsp',i:isNR?'\u274C':'\uD83D\uDCF5',t:isNR?'No entregado':'No responde',a:'nrsp'}
+      [{c:'abtn acall',i:'\uD83D\uDCDE',t:telLimpio(s.phone)?'Llamar':'Sin tel\u00e9fono',a:'call'},{c:'abtn aconf',i:'\u2B55',t:'Confirmar',a:'conf'},{c:'abtn anrsp',i:'\u274C',t:isNR?'No entregado':'Fallo entrega',a:'nrsp'}
       ].forEach(function(b){var btn=mk('button',b.c);btn.dataset.idx=idx;btn.dataset.act=b.a;btn.appendChild(mk('span','ai',b.i));btn.appendChild(mk('span','',b.t));acts.appendChild(btn);});
       card.appendChild(acts);
     }
@@ -146,8 +155,8 @@ g('xlista').addEventListener('touchend',function(e){
 g('xlista').addEventListener('click',function(e){var btn=e.target.closest('[data-act]'),ud=e.target.closest('[data-undo]');if(btn)doAct(+btn.dataset.idx,btn.dataset.act);if(ud)doUndo(+ud.dataset.undo);});
 function doUndo(i){delivered[i]=false;pagos[i]=null;horas[i]=null;render();calcStats();fbSave();}
 function doAct(idx,act){
-  if(act==='maps') window.location.href='https://maps.google.com/?q='+encodeURIComponent(stops[idx].addr);
-  else if(act==='call') window.location.href='tel:'+stops[idx].phone;
+  if(act==='maps') window.location.href=navUrl(stops[idx]);
+  else if(act==='call'){var t=telLimpio(stops[idx].phone);if(t)window.location.href='tel:'+t;else alert('Este pedido no tiene teléfono.');}
   else if(act==='conf') openModal(idx);
   else if(act==='nrsp') doNoresp(idx);
 }
@@ -171,26 +180,30 @@ g('xbcan').addEventListener('click',closeModal);
 g('xmodal').addEventListener('touchend',function(e){if(e.target===this){e.preventDefault();closeModal();}},{passive:false});
 g('xmodal').addEventListener('click',function(e){if(e.target===this)closeModal();});
 function doNoresp(idx){
-  if(noResp[idx]===1){noResp[idx]=99;render();calcStats();fbSave();return;}
-  noResp[idx]=1;var mun=getMun(stops[idx].addr),dest=-1;
-  for(var i=idx+1;i<stops.length;i++){if(!delivered[i]&&noResp[i]<99&&getMun(stops[i].addr)===mun)dest=i;}
-  if(dest===-1)dest=stops.length-1;
+  if(noResp[idx]===1){
+    if(!confirm('¿Marcar '+stops[idx].name+' como NO ENTREGADO definitivo?'))return;
+    noResp[idx]=99;render();calcStats();fbSave();return;
+  }
+  if(!confirm('Fallo de entrega en '+stops[idx].name+'.\n\nSe pasa al final de su zona para un 2º intento. ¿Continuar?'))return;
+  noResp[idx]=1;var zona=getZona(stops[idx]),dest=-1;
+  for(var i=idx+1;i<stops.length;i++){if(!delivered[i]&&noResp[i]<99&&getZona(stops[i])===zona)dest=i;}
+  if(dest===-1){render();calcStats();fbSave();return;} // es el último de su zona: se queda en su sitio para el 2º intento
   var s=stops.splice(idx,1)[0],d=delivered.splice(idx,1)[0],p=pagos.splice(idx,1)[0],h=horas.splice(idx,1)[0],n=noResp.splice(idx,1)[0];
   var ins=dest>idx?dest:dest+1;stops.splice(ins,0,s);delivered.splice(ins,0,d);pagos.splice(ins,0,p);horas.splice(ins,0,h);noResp.splice(ins,0,n);
   render();calcStats();fbSave();
 }
 function fbSave(){
-  var pd=stops.map(function(s,i){return{name:s.name,addr:s.addr,cobrar:s.cobrar,productos:s.productos||s.notes||'',entregado:delivered[i]||false,noEntregado:noResp[i]===99,pago:pagos[i]||null,hora:horas[i]||null,obs:s.obs||'',zona:s.zona||''};});
+  var pd=stops.map(function(s,i){var c=JSON.parse(JSON.stringify(s));c.productos=s.productos||s.notes||'';c.entregado=delivered[i]||false;c.noEntregado=noResp[i]===99;c.fallo=noResp[i]===1;c.pago=pagos[i]||null;c.hora=horas[i]||null;c.obs=s.obs||'';c.zona=s.zona||'';return c;});
   var done=delivered.filter(Boolean).length,noEnt=noResp.filter(function(n){return n===99;}).length,tEf=0,tTar=0,tPag=0,tCob=0;
   stops.forEach(function(s,i){if(delivered[i]){tCob+=s.cobrar;if(pagos[i]==='efectivo')tEf+=s.cobrar;else if(pagos[i]==='tarjeta')tTar+=s.cobrar;else tPag+=s.cobrar;}});
-  var data={paradaActual:done,total:stops.length,entregadas:done,noEntregadas:noEnt,fecha:new Date().toLocaleDateString('es-ES',{day:'2-digit',month:'2-digit',year:'numeric'}),fechaISO:new Date().toISOString().slice(0,10),activa:true,ultimaActualizacion:new Date().toISOString(),totalCobrado:tCob,totEfectivo:tEf,totTarjeta:tTar,totPagado:tPag,paradas:pd};
+  var data={paradaActual:done,total:stops.length,fechaRuta:fechaRuta,entregadas:done,noEntregadas:noEnt,fecha:new Date().toLocaleDateString('es-ES',{day:'2-digit',month:'2-digit',year:'numeric'}),fechaISO:new Date().toISOString().slice(0,10),activa:true,ultimaActualizacion:new Date().toISOString(),totalCobrado:tCob,totEfectivo:tEf,totTarjeta:tTar,totPagado:tPag,paradas:pd};
   fetch(FB+'/ruta.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).catch(function(){});
-  fetch(FB+'/historial/'+new Date().toISOString().slice(0,10)+'.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).catch(function(){});
+  fetch(FB+'/historial/'+(fechaRuta||new Date().toISOString().slice(0,10))+'.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).catch(function(){});
 }
 function load(){
   fetch(FB+'/ruta.json?t='+Date.now()).then(function(r){return r.json();}).then(function(d){
     if(!d||d.activa===false||!d.paradas||!d.paradas.length){g('xlista').innerHTML='<div class="loading">No hay ruta activa.<br>Cuando Iván genere la ruta aparecerá aquí.</div>';return;}
-    stops=d.paradas;delivered=stops.map(function(s){return s.entregado||false;});pagos=stops.map(function(s){return s.pago||null;});horas=stops.map(function(s){return s.hora||null;});noResp=stops.map(function(s){return s.noEntregado?99:0;});
+    stops=d.paradas;delivered=stops.map(function(s){return s.entregado||false;});pagos=stops.map(function(s){return s.pago||null;});horas=stops.map(function(s){return s.hora||null;});noResp=stops.map(function(s){return s.noEntregado?99:(s.fallo?1:0);});fechaRuta=d.fechaRuta||d.fechaISO||null;
     g('xfecha').textContent=new Date().toLocaleDateString('es-ES',{day:'2-digit',month:'short',year:'numeric'}).toUpperCase();
     render();calcStats();
   }).catch(function(){g('xlista').innerHTML='<div class="loading" style="color:#dc2626">Error de conexión.</div>';});
