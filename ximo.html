@@ -52,6 +52,10 @@ body{font-family:'DM Sans',sans-serif;background:#f0f2f5;color:#111827;min-heigh
 .complete{display:none;flex-direction:column;align-items:center;justify-content:center;padding:60px 32px;text-align:center;}
 .complete.show{display:flex;}
 .loading{text-align:center;padding:60px 20px;color:#6b7280;font-size:14px;}
+.aviso{position:fixed;left:12px;right:12px;top:12px;z-index:400;background:#f2c417;color:#163c72;border-radius:14px;padding:14px 16px;font-weight:700;font-size:14px;box-shadow:0 6px 20px rgba(0,0,0,.25);display:none}
+.aviso.show{display:block;animation:avIn .3s ease}
+@keyframes avIn{from{transform:translateY(-20px);opacity:0}to{transform:none;opacity:1}}
+.card.nueva{border:2px solid #f2c417;}
 </style>
 </head>
 <body>
@@ -72,6 +76,7 @@ body{font-family:'DM Sans',sans-serif;background:#f0f2f5;color:#111827;min-heigh
   <div style="font-size:24px;font-weight:700;margin-bottom:8px">¡Ruta completada!</div>
   <div style="color:#6b7280">Buen trabajo, Ximo.</div>
 </div>
+<div class="aviso" id="xaviso"></div>
 <div class="modal" id="xmodal">
   <div class="mbox">
     <div class="mtitle">¿Cómo se ha pagado?</div>
@@ -116,7 +121,7 @@ function render(){
   stops.forEach(function(s,idx){
     if(s.zona&&s.zona!==lastZ){lista.appendChild(mk('div','zona',s.zona));lastZ=s.zona;}
     var isDel=delivered[idx],isNR=noResp[idx]===1,isDef=noResp[idx]===99;
-    var card=mk('div','card'+(isDel?' del':isDef?' nr':isNR?' si':''));card.id='c'+idx;
+    var card=mk('div','card'+(isDel?' del':isDef?' nr':isNR?' si':'')+(s.nueva&&!isDel&&!isDef?' nueva':''));card.id='c'+idx;
     var h=mk('div','cardh');var num=mk('div','num',isDel?'✓':String(idx+1));
     var info=mk('div','info');info.appendChild(mk('div','name',s.name));info.appendChild(mk('div','addr',s.addr));
     h.appendChild(num);h.appendChild(info);h.appendChild(mk('div','cobr',fmt(s.cobrar)));card.appendChild(h);
@@ -246,6 +251,38 @@ function publicarSeguimiento(){
   ultSegEnvio=Date.now();
   fetch(FB+'/seguimiento.json',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(upd)}).catch(function(){});
 }
+// ═══ PARADAS AÑADIDAS A MITAD DE RUTA ══════════════════════════════════════
+var recogiendo=false;
+function mostrarAviso(t){var a=g('xaviso');a.textContent=t;a.classList.add('show');if(navigator.vibrate)navigator.vibrate([200,100,200]);clearTimeout(a._t);a._t=setTimeout(function(){a.classList.remove('show');},9000);}
+function recogerNuevas(){
+  if(recogiendo||!stops.length)return;recogiendo=true;
+  fetch(FB+'/nuevas.json?t='+Date.now()).then(function(r){return r.json();}).then(function(n){
+    if(!n){recogiendo=false;return;}
+    var anadidas=[],borrar=[];
+    Object.keys(n).forEach(function(k){
+      var it=n[k];borrar.push(k);
+      if(!it||!it.parada||(fechaRuta&&it.fecha!==fechaRuta))return;
+      if(stops.some(function(s){return String(s.orderId)===String(k);}))return; // ya estaba
+      var p=it.parada;p.nueva=true;
+      var pos=-1;
+      if(it.despuesDe&&it.despuesDe!=='inicio'){for(var i=0;i<stops.length;i++){if(String(stops[i].orderId)===String(it.despuesDe)){pos=i+1;break;}}}
+      if(pos<0){pos=stops.findIndex(function(s,i){return !delivered[i]&&noResp[i]!==99;});if(pos<0)pos=stops.length;}
+      stops.splice(pos,0,p);delivered.splice(pos,0,false);pagos.splice(pos,0,null);horas.splice(pos,0,null);noResp.splice(pos,0,0);
+      anadidas.push(p);
+    });
+    if(anadidas.length){
+      g('xcomplete').classList.remove('show');g('xlista').style.display='';
+      render();calcStats();fbSave();
+      mostrarAviso('📦 Nueva parada: '+anadidas.map(function(p){return p.name+(p.municipio?' · '+p.municipio:'');}).join(', '));
+      var e=g('c'+stops.indexOf(anadidas[0]));if(e)setTimeout(function(){e.scrollIntoView({behavior:'smooth',block:'center'});},400);
+    }
+    var del={};borrar.forEach(function(k){del[k]=null;});
+    return fetch(FB+'/nuevas.json',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(del)});
+  }).catch(function(){}).then(function(){recogiendo=false;});
+}
+setInterval(recogerNuevas,20000);
+document.addEventListener('visibilitychange',function(){if(!document.hidden)recogerNuevas();});
+
 function iniciarGPS(){
   if(!navigator.geolocation)return;
   navigator.geolocation.watchPosition(function(p){
@@ -262,7 +299,7 @@ function load(){
     if(!d||d.activa===false||!d.paradas||!d.paradas.length){g('xlista').innerHTML='<div class="loading">No hay ruta activa.<br>Cuando Iván genere la ruta aparecerá aquí.</div>';return;}
     stops=d.paradas;delivered=stops.map(function(s){return s.entregado||false;});pagos=stops.map(function(s){return s.pago||null;});horas=stops.map(function(s){return s.hora||null;});noResp=stops.map(function(s){return s.noEntregado?99:(s.fallo?1:0);});fechaRuta=d.fechaRuta||d.fechaISO||null;rutaMeta={inicio:d.inicio||null,paradaMin:(d.paradaMin!=null?d.paradaMin:30),depot:d.depot||null};
     g('xfecha').textContent=new Date().toLocaleDateString('es-ES',{day:'2-digit',month:'short',year:'numeric'}).toUpperCase();
-    render();calcStats();iniciarGPS();publicarSeguimiento();
+    render();calcStats();iniciarGPS();publicarSeguimiento();recogerNuevas();
   }).catch(function(){g('xlista').innerHTML='<div class="loading" style="color:#dc2626">Error de conexión.</div>';});
 }
 load();
