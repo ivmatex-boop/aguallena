@@ -31,6 +31,7 @@ body{font-family:'DM Sans',sans-serif;background:#f0f2f5;color:#111827;min-heigh
 .addr{font-size:12px;color:#6b7280;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .cobr{font-family:monospace;font-size:14px;font-weight:500;color:#16a34a;white-space:nowrap;flex-shrink:0;}
 .prods{margin:0 14px 10px;padding:8px 10px;background:#f7f8fa;border-radius:8px;font-size:12px;}
+.piso{margin:0 14px 8px;padding:7px 10px;background:#e6effa;border-left:3px solid #0553b1;border-radius:6px;font-size:15px;font-weight:800;color:#163c72;}
 .obs{margin:0 14px 8px;padding:5px 10px;background:#fff7ed;border-left:3px solid #ea580c;border-radius:6px;font-size:12px;font-weight:600;color:#9a3412;}
 .badge{display:block;margin:0 14px 8px;padding:5px 10px;border-radius:6px;font-size:12px;font-weight:600;}
 .bdel{background:#f0fdf4;color:#16a34a;}.bnr{background:#fee2e2;color:#dc2626;}.bsi{background:#fffbeb;color:#92400e;}
@@ -127,6 +128,7 @@ function render(){
     var info=mk('div','info');info.appendChild(mk('div','name',s.name));info.appendChild(mk('div','addr',s.addr));
     h.appendChild(num);h.appendChild(info);h.appendChild(mk('div','cobr',fmt(s.cobrar)));card.appendChild(h);
     card.appendChild(mk('div','prods','📦 '+(s.productos||s.notes||'—')));
+    if(s.piso)card.appendChild(mk('div','piso','🏢 '+s.piso));
     if(s.obs)card.appendChild(mk('div','obs','⚠️ '+s.obs));
     if(isDel){var bg=mk('div','badge bdel');var pt=pagos[idx]==='efectivo'?'💵 Efectivo':pagos[idx]==='tarjeta'?'💳 Tarjeta':'✅ Ya pagado';bg.textContent='✅ '+pt+' · '+fmtH(horas[idx]);var ud=mk('span','undo','Deshacer');ud.dataset.undo=idx;bg.appendChild(ud);card.appendChild(bg);}
     else if(isDef){var bn=mk('div','badge bnr','❌ No entregado (3 intentos)');var u1=mk('span','undo undo-f','↩️ Deshacer');u1.dataset.undof=idx;bn.appendChild(u1);card.appendChild(bn);}
@@ -227,9 +229,13 @@ function fbSave(){
   var done=delivered.filter(Boolean).length,noEnt=noResp.filter(function(n){return n===99;}).length,tEf=0,tTar=0,tPag=0,tCob=0;
   stops.forEach(function(s,i){if(delivered[i]){tCob+=s.cobrar;if(pagos[i]==='efectivo')tEf+=s.cobrar;else if(pagos[i]==='tarjeta')tTar+=s.cobrar;else tPag+=s.cobrar;}});
   var data={paradaActual:done,total:stops.length,fechaRuta:fechaRuta,inicio:rutaMeta.inicio,paradaMin:rutaMeta.paradaMin,depot:rutaMeta.depot,entregadas:done,noEntregadas:noEnt,fecha:new Date().toLocaleDateString('es-ES',{day:'2-digit',month:'2-digit',year:'numeric'}),fechaISO:new Date().toISOString().slice(0,10),activa:true,ultimaActualizacion:new Date().toISOString(),totalCobrado:tCob,totEfectivo:tEf,totTarjeta:tTar,totPagado:tPag,paradas:pd};
-  fetch(FB+'/ruta.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).catch(function(){});
-  fetch(FB+'/historial/'+(fechaRuta||new Date().toISOString().slice(0,10))+'.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).catch(function(){});
-  publicarSeguimiento();
+  // La fecha de la ruta manda la de Firebase (si la oficina la ha corregido, nunca se vuelve a la vieja)
+  fetch(FB+'/ruta/fechaRuta.json?t='+Date.now()).then(function(r){return r.json();}).catch(function(){return null;}).then(function(fr){
+    if(fr&&(!fechaRuta||fr>fechaRuta)){fechaRuta=fr;data.fechaRuta=fr;}
+    fetch(FB+'/ruta.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).catch(function(){});
+    fetch(FB+'/historial/'+(fechaRuta||new Date().toISOString().slice(0,10))+'.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).catch(function(){});
+    publicarSeguimiento();
+  });
 }
 
 // ═══ SEGUIMIENTO DEL CLIENTE ══════════════════════════════════════════════
@@ -281,7 +287,8 @@ var recogiendo=false;
 function mostrarAviso(t){var a=g('xaviso');a.textContent=t;a.classList.add('show');if(navigator.vibrate)navigator.vibrate([200,100,200]);clearTimeout(a._t);a._t=setTimeout(function(){a.classList.remove('show');},9000);}
 function recogerNuevas(){
   if(recogiendo||!stops.length)return;recogiendo=true;
-  fetch(FB+'/nuevas.json?t='+Date.now()).then(function(r){return r.json();}).then(function(n){
+  fetch(FB+'/ruta/fechaRuta.json?t='+Date.now()).then(function(r){return r.json();}).then(function(fr){if(fr&&(!fechaRuta||fr>fechaRuta))fechaRuta=fr;}).catch(function(){})
+  .then(function(){return fetch(FB+'/nuevas.json?t='+Date.now());}).then(function(r){return r.json();}).then(function(n){
     if(!n){recogiendo=false;return;}
     var anadidas=[],borrar=[];
     Object.keys(n).forEach(function(k){
