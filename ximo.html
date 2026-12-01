@@ -246,7 +246,19 @@ function distKm(a,b){var R=6371,dLat=(b.lat-a.lat)*Math.PI/180,dLng=(b.lng-a.lng
 function minEstim(a,b){if(!a||!b||!a.lat||!b.lat)return 15;var km=distKm(a,b)*1.35;return km/(km>15?75:35)*60;}
 function hm(d){return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');}
 function r5(d){var x=new Date(d.getTime());x.setMinutes(Math.round(x.getMinutes()/5)*5,0,0);return x;}
+function hoyLocal(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function calcularHoras(){
+  // Ruta de otro día (preparada con antelación): se usan las horas planificadas del gestor, sin recalcular en directo
+  if(fechaRuta&&fechaRuta>hoyLocal()){
+    var rp={},np=0;
+    stops.forEach(function(s,i){
+      if(delivered[i]||noResp[i]===99)return;
+      var d=new Date();
+      if(s.etaPlan){var q=s.etaPlan.split(':');d.setHours(+q[0],+q[1],0,0);}else d=null;
+      rp[i]={eta:d,antes:np++};
+    });
+    return rp;
+  }
   var ahora=new Date(),t=ahora;
   if(rutaMeta.inicio){var p=rutaMeta.inicio.split(':'),ini=new Date();ini.setHours(+p[0],+p[1],0,0);if(ini>t)t=ini;}
   var pmin=rutaMeta.paradaMin!=null?rutaMeta.paradaMin:30;
@@ -275,8 +287,9 @@ function publicarSeguimiento(){
     if(delivered[i]){nodo.estado='entregado';nodo.horaEntrega=horas[i]?hm(new Date(horas[i])):null;}
     else if(noResp[i]===99){nodo.estado='noentregado';}
     else{var h=horasCalc[i];nodo.antes=h.antes;nodo.estado=h.antes===0?'siguiente':'encamino';if(noResp[i]===1||noResp[i]===2)nodo.reintento=true;
-      var a=h.antes===0?5:10,b=h.antes===0?10:20;
+      if(h.eta){var a=h.antes===0?5:10,b=h.antes===0?10:20;
       nodo.etaMin=hm(r5(new Date(h.eta.getTime()-a*60000)));nodo.etaMax=hm(r5(new Date(h.eta.getTime()+b*60000)));}
+      if(fechaRuta&&fechaRuta>hoyLocal())nodo.estado='pendiente';}
     upd[s.tk+'/'+(s.orderId||('p'+i))]=nodo;
   });
   ultSegEnvio=Date.now();
